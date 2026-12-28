@@ -18,8 +18,34 @@ runs:
       python '${{ github.action_path }}/bump.py' '${{ inputs.pkgname }}' '${{ inputs.pkgver }}' "$(git describe --tags)"
   - shell: bash
     run: |
+      set -euo pipefail
+
       git config --local user.email "action@github.com"
       git config --local user.name "Github Action"
       git add pyproject.toml
+
+      if git diff --cached --quiet; then
+        echo "No dependency changes to commit"
+        exit 0
+      fi
+
       git commit -m "Bump '${{ inputs.pkgname }}' dependency"
-      git push
+
+      # Two concurrent runs can both succeed locally but only one can push.
+      # Rebase onto the latest remote ref and retry the push with backoff.
+      max_attempts=5
+      for attempt in $(seq 1 "$max_attempts"); do
+        if git pull --rebase origin "${GITHUB_REF_NAME}" && git push; then
+          echo "Pushed dependency update on attempt ${attempt}"
+          exit 0
+        fi
+
+        if [ "$attempt" -eq "$max_attempts" ]; then
+          echo "Failed to push dependency update after ${max_attempts} attempts" >&2
+          exit 1
+        fi
+
+        delay=$((2 ** attempt))
+        echo "Push attempt ${attempt} failed; retrying in ${delay}s" >&2
+        sleep "$delay"
+      done
